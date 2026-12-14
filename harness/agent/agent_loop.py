@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import Snapshot, StepContext
 
 
@@ -36,19 +37,59 @@ def run_agent_step(
       Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
     """
     _ = snapshot
-    # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
-    # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
-    send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
-    resp = llm_tools["call_chat"](
-        system_prompt=sys_p,
-        user_text=user_text,
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=route.get("temperature"),
-        send_image=send_img,
-    )
+    send_img = bool(route.get("send_image", False))
+    model_name = str(route.get("model") or "")
+    try:
+        resp = llm_tools["call_chat"](
+            system_prompt=sys_p,
+            user_text=user_text,
+            model=model_name,
+            reasoning_effort=str(route.get("reasoning_effort") or "default"),
+            max_output_tokens=route.get("max_output_tokens"),
+            temperature=route.get("temperature"),
+            send_image=send_img,
+        )
+    except Exception as exc:
+        if type(exc).__name__ != "LLMContentError":
+            raise
+        try:
+            resp = llm_tools["call_chat"](
+                system_prompt=sys_p,
+                user_text=user_text,
+                model=model_name,
+                reasoning_effort="none",
+                max_output_tokens=None,
+                temperature=0.0,
+                send_image=send_img,
+            )
+        except Exception as retry_exc:
+            if type(retry_exc).__name__ != "LLMContentError":
+                raise
+            return None
+
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+    if isinstance(parsed, Mapping) and parsed.get("type"):
+        return dict(parsed)
+
+    raw_text = str(resp.get("text") or "").strip() if isinstance(resp, Mapping) else ""
+    if raw_text:
+        try:
+            repair = llm_tools["call_chat"](
+                system_prompt="Chỉ trả về duy nhất 1 JSON hành động hợp lệ có khóa type.",
+                user_text=f"Chuẩn hóa đoạn sau thành JSON hành động hợp lệ:\n{raw_text[:2000]}",
+                model=cheapest_chat_model(),
+                reasoning_effort="none",
+                max_output_tokens=None,
+                temperature=0.0,
+                send_image=False,
+            )
+        except Exception as repair_exc:
+            if type(repair_exc).__name__ != "LLMContentError":
+                raise
+            return None
+        repaired = repair.get("parsed") if isinstance(repair, Mapping) else None
+        if isinstance(repaired, Mapping) and repaired.get("type"):
+            return dict(repaired)
+    return None
