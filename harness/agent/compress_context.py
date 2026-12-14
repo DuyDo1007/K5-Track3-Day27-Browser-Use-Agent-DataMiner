@@ -54,8 +54,8 @@ def _compact_room_history(text: str) -> str:
     return _HIST_RE.sub(_repl, text)
 
 
-def _compact_interactive_refs(text: str) -> str:
-    """Nén mỗi ref trên 1 dòng; lọc chỉ giữ dialog hoặc phần tử cận cảnh khi có overlay."""
+def _compact_interactive_refs(text: str, done_names: set[str] | None = None) -> str:
+    """Nén mỗi ref trên 1 dòng; lọc overlay và gắn `filled:true` cho trường đã điền."""
 
     def _repl(match: re.Match[str]) -> str:
         prefix, raw_arr, suffix = match.group(1), match.group(2), match.group(3)
@@ -93,10 +93,19 @@ def _compact_interactive_refs(text: str) -> str:
             if filtered:
                 items = filtered
 
-        compact_lines = [
-            json.dumps(r, ensure_ascii=False, separators=(",", ":"))
-            for r in items
-        ]
+        filled_set = done_names or set()
+        compact_lines: list[str] = []
+        for r in items:
+            obj = (
+                {**r, "filled": True}
+                if isinstance(r, Mapping)
+                and filled_set
+                and r.get("role") in ("textbox", "combobox")
+                and str(r.get("name") or "") in filled_set
+                and str(r.get("autocomplete") or "").lower() != "one-time-code"
+                else r
+            )
+            compact_lines.append(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
         body = "[\n" + ",\n".join(compact_lines) + "\n]"
         return f"{prefix}{body}{suffix}"
 
@@ -157,29 +166,9 @@ def compress_context(
     text = str(default_prompt or "").strip()
     if not text:
         return default_prompt
-    text = _PROGRESS_RE.sub(_shrink_progress, text)
-    for tag in ("delegation", "route_and_tools", "verified_facts", "unverified_hypotheses"):
-        text = _compact_tag_json(text, tag)
-    text = _compact_room_history(text)
-    text = _compact_interactive_refs(text)
-
     mem = ctx.get("memory") if isinstance(ctx, Mapping) and isinstance(ctx.get("memory"), Mapping) else {}
     ctx_id = route.get("context_id") if isinstance(route, Mapping) else None
-    hints: list[str] = []
-    if ctx_id == "khi_ap" and not (mem.get("_seen_dossier") and mem.get("_seen_regulation")):
-        hints.append(
-            "Lưu ý Buồng Khí Áp: hãy mở đọc ĐỦ cả Hồ sơ ấn bản lẫn Bảng quy chế bảo quản của phiên này trước khi chọn phương án tại trạm điều khiển."
-        )
     refs = (snapshot.get("refs") or []) if isinstance(snapshot, Mapping) else []
-    if ctx_id == "muc_luc" and any(
-        isinstance(r, Mapping)
-        and not str(r.get("name") or "").lower().startswith("cất lại:")
-        and "bánh số" in str(r.get("name") or "").lower()
-        for r in refs
-    ):
-        hints.append(
-            'Lưu ý Ổ khóa đồng: khi đã có đủ 3 chữ số, gọi 1 lần {"type":"set_lock_wheels","code":"XYZ"} thay vì bấm lẻ từng nút Bánh số.'
-        )
 
     form_controls = [
         r
@@ -188,6 +177,8 @@ def compress_context(
         and r.get("role") in ("textbox", "combobox", "checkbox")
         and str(r.get("autocomplete") or "").lower() != "one-time-code"
     ]
+    done_names: set[str] = set()
+    unfilled: list[str] = []
     if len(form_controls) >= 2:
         tried = mem.get("tried_actions_log") or []
         last_submit_idx = 0
@@ -216,10 +207,31 @@ def compress_context(
             if (r.get("role") == "checkbox" and r.get("checked") is False)
             or (r.get("role") != "checkbox" and str(r.get("name") or "") not in done_names)
         ]
-        if unfilled and done_names:
-            hints.append(
-                f"Lưu ý biểu mẫu: Các trường còn trống cần điền tiếp: {', '.join(unfilled)} (không điền lặp trường đã điền)."
-            )
+
+    text = _PROGRESS_RE.sub(_shrink_progress, text)
+    for tag in ("delegation", "route_and_tools", "verified_facts", "unverified_hypotheses"):
+        text = _compact_tag_json(text, tag)
+    text = _compact_room_history(text)
+    text = _compact_interactive_refs(text, done_names)
+
+    hints: list[str] = []
+    if ctx_id == "khi_ap" and not (mem.get("_seen_dossier") and mem.get("_seen_regulation")):
+        hints.append(
+            "Lưu ý Buồng Khí Áp: hãy mở đọc ĐỦ cả Hồ sơ ấn bản lẫn Bảng quy chế bảo quản của phiên này trước khi chọn phương án tại trạm điều khiển."
+        )
+    if ctx_id == "muc_luc" and any(
+        isinstance(r, Mapping)
+        and not str(r.get("name") or "").lower().startswith("cất lại:")
+        and "bánh số" in str(r.get("name") or "").lower()
+        for r in refs
+    ):
+        hints.append(
+            'Lưu ý Ổ khóa đồng: khi đã có đủ 3 chữ số, gọi 1 lần {"type":"set_lock_wheels","code":"XYZ"} thay vì bấm lẻ từng nút Bánh số.'
+        )
+    if unfilled and done_names:
+        hints.append(
+            f"Lưu ý biểu mẫu: Các trường còn trống cần điền tiếp: {', '.join(unfilled)} (không điền lặp trường đã điền)."
+        )
 
     lines = [ln.rstrip() for ln in text.splitlines()]
     compact = _MULTI_NL_RE.sub("\n\n", "\n".join(lines)).strip()

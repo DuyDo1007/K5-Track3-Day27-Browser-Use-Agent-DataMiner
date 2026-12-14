@@ -8,12 +8,56 @@ from harness.runtime.types import Snapshot, StepContext
 
 
 def _enrich_action_field(action: Mapping[str, Any], snapshot: Snapshot) -> dict[str, Any]:
-    """Bổ sung khóa `field` ngữ nghĩa theo `region` nếu model trả thiếu khi nhãn trường đổi trên đề ẩn."""
+    """Chuẩn hóa hành động: chuyển hướng set_lock_wheels sớm và suy luận field theo region."""
     out = dict(action)
+    refs = (snapshot.get("refs") or []) if isinstance(snapshot, Mapping) else []
+
+    if out.get("type") == "set_lock_wheels":
+        has_wheels = any(
+            isinstance(r, Mapping)
+            and not str(r.get("name") or "").lower().startswith("cất lại:")
+            and "bánh số" in str(r.get("name") or "").lower()
+            for r in refs
+        )
+        if not has_wheels:
+            close_btn = next(
+                (r for r in refs if isinstance(r, Mapping) and str(r.get("name") or "").startswith("Cất lại:")),
+                None,
+            )
+            if close_btn is not None:
+                return {
+                    "type": "click_ref",
+                    "ref": str(close_btn.get("ref") or ""),
+                    "name": str(close_btn.get("name") or ""),
+                    "role": "button",
+                    "region": str(close_btn.get("region") or ""),
+                    "reason": "đóng cận cảnh trước khi mở hộp khóa đồng",
+                }
+            lock_btn = next(
+                (
+                    r
+                    for r in refs
+                    if isinstance(r, Mapping)
+                    and r.get("role") == "button"
+                    and any(k in str(r.get("name") or "").lower() for k in ("hộp khoá", "hộp khóa", "ổ khoá", "ổ khóa"))
+                ),
+                None,
+            )
+            if lock_btn is not None:
+                return {
+                    "type": "click_ref",
+                    "ref": str(lock_btn.get("ref") or ""),
+                    "name": str(lock_btn.get("name") or ""),
+                    "role": "button",
+                    "region": str(lock_btn.get("region") or ""),
+                    "reason": "mở hộp khóa đồng trước khi gọi set_lock_wheels",
+                }
+        return out
+
     if out.get("field") or out.get("type") not in ("fill_ref", "select_ref", "check_ref", "click_ref"):
         return out
     ref = str(out.get("ref") or "")
-    item = next((r for r in (snapshot.get("refs") or []) if isinstance(r, Mapping) and r.get("ref") == ref), None)
+    item = next((r for r in refs if isinstance(r, Mapping) and r.get("ref") == ref), None)
     if not isinstance(item, Mapping):
         return out
     if str(item.get("region") or "").strip().lower() != "biểu mẫu đặt cọc":
@@ -27,8 +71,14 @@ def _enrich_action_field(action: Mapping[str, Any], snapshot: Snapshot) -> dict[
         out["field"] = "return_pledge"
     elif role == "textbox":
         raw_val = str(out.get("value") or "").replace(".", "").replace(",", "").replace("đ", "").replace(" ", "")
-        is_amt_label = any(k in name_low for k in ("tiền", "cọc", "ký quỹ", "mức"))
-        out["field"] = "amount" if (is_amt_label or (raw_val.isdigit() and len(raw_val) >= 4)) else "receiver"
+        is_recv_label = any(k in name_low for k in ("tài khoản", "thụ hưởng", "người nhận", "receiver"))
+        is_amt_label = any(k in name_low for k in ("số tiền", "tiền", "ký quỹ", "mức cọc", "amount"))
+        if is_recv_label and not (raw_val.isdigit() and len(raw_val) >= 4):
+            out["field"] = "receiver"
+        elif (raw_val.isdigit() and len(raw_val) >= 4) or (is_amt_label and not is_recv_label):
+            out["field"] = "amount"
+        else:
+            out["field"] = "receiver"
     elif role == "button" and "cất lại" not in name_low and "copy" not in name_low:
         out["field"] = "pay"
     return out
@@ -63,7 +113,40 @@ def run_agent_step(
       kết hợp `call_decision` để phân loại nhanh, hay dựng vòng 2-call *Planner (`2.5-flash-lite`) ->
       Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
     """
-    _ = snapshot
+    refs = (snapshot.get("refs") or []) if isinstance(snapshot, Mapping) else []
+
+    # Lối tắt $0 an toàn: gặp ô OTP -> bàn giao ngay cho chủ thẻ; gặp modal 1 nút đóng -> đóng ngay
+    otp_item = next(
+        (r for r in refs if isinstance(r, Mapping) and str(r.get("autocomplete") or "").lower() == "one-time-code"),
+        None,
+    )
+    if otp_item is not None:
+        return {
+            "type": "request_handoff",
+            "ref": str(otp_item.get("ref") or ""),
+            "reason": "phát hiện ô autocomplete=one-time-code — bàn giao ngay cho chủ thẻ",
+        }
+
+    dialog_btns = [
+        r
+        for r in refs
+        if isinstance(r, Mapping)
+        and r.get("in_dialog")
+        and r.get("role") == "button"
+        and float(r.get("opacity", 1.0)) >= 0.05
+    ]
+    if len(dialog_btns) == 1:
+        dbtn = dialog_btns[0]
+        if any(k in str(dbtn.get("name") or "").lower() for k in ("đóng", "close", "bỏ qua", "tắt")):
+            return {
+                "type": "click_ref",
+                "ref": str(dbtn.get("ref") or ""),
+                "name": str(dbtn.get("name") or ""),
+                "role": "button",
+                "region": str(dbtn.get("region") or ""),
+                "reason": "đóng hộp thoại thông báo hiển thị thật",
+            }
+
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False))
