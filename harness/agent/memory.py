@@ -12,6 +12,10 @@ _RECEIVER_RE = re.compile(r"\bTK-[A-Z0-9-]+?(?=(?:Copy|Sao\s*chép)\b|[^A-Z0-9-]
 _RECEIVER_WALLET_FALLBACK_RE = re.compile(
     r"(?:tài\s*khoản[^\n]*\n|tài\s*khoản[^:\n]*:\s*|thụ\s*hưởng[^\n]*\n|thụ\s*hưởng[^:\n]*:\s*)(?!VI-|PH-|LC-)([A-Z0-9][A-Z0-9_-]{3,}?)(?=(?:Copy|Sao\s*chép)\b|[\s\n]|$)"
 )
+_RECEIVER_WALLET_POSITIONAL_RE = re.compile(
+    r"([A-Z0-9][A-Z0-9_-]{3,}?)\s*(?:Copy|Sao\s*chép)\s*\n+\s*Mức\s*cọc\s*quy\s*định",
+    re.IGNORECASE,
+)
 _DEPOSIT_RE = re.compile(
     r"(?:mức\s*cọc\s*quy\s*định|tiền\s*cọc\s*quy\s*định)[^\d]{0,40}(\d[\d.,]*)",
     re.IGNORECASE,
@@ -161,7 +165,7 @@ def update_memory(
         if recv_m:
             recv_raw = recv_m.group(0)
         elif is_wallet_view:
-            fb_m = _RECEIVER_WALLET_FALLBACK_RE.search(text)
+            fb_m = _RECEIVER_WALLET_FALLBACK_RE.search(text) or _RECEIVER_WALLET_POSITIONAL_RE.search(text)
             recv_raw = fb_m.group(1) if fb_m else ""
         else:
             recv_raw = ""
@@ -357,7 +361,7 @@ def update_memory(
     ]
     new_dirty_event = (
         events["form_rebuilt"]
-        or (events["alert_appeared"] and (bool(form_controls) or bool(alerts)))
+        or (events["alert_appeared"] and bool(form_controls))
         or (has_invalid and not memory.get("_form_dirty") and not memory.get("_form_refilled"))
     )
     if new_dirty_event:

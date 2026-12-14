@@ -11,19 +11,23 @@ _MAX_PROMPT_CHARS = 60_000
 _MULTI_NL_RE = re.compile(r"\n{3,}")
 _PROGRESS_RE = re.compile(r"<progress_log>\s*(\{.*?\})\s*</progress_log>", re.DOTALL)
 _REFS_RE = re.compile(r"(interactive_refs:\s*)(\[.*?\])(\s*</current_snapshot>)", re.DOTALL)
+_HIST_RE = re.compile(
+    r"(Lịch sử hành động gần nhất trong phòng:\n)(.*?)(\n</room_context>)",
+    re.DOTALL,
+)
 _KEEP_ACTION_KEYS = ("step", "room", "action_type", "name", "region", "ok", "error_code")
 
 
 def _compact_tag_json(text: str, tag: str) -> str:
-    """Nén khối JSON bên trong `<tag>...</tag>` thành 1 dòng gọn."""
-    pattern = re.compile(rf"<{tag}>\s*(\{{.*?\}})\s*</{tag}>", re.DOTALL)
+    """Nén khối JSON (`{...}` hoặc `[...]`) bên trong `<tag>...</tag>` thành 1 dòng gọn."""
+    pattern = re.compile(rf"<{tag}>\s*([\{{\[].*?[\}}\]])\s*</{tag}>", re.DOTALL)
 
     def _repl(match: re.Match[str]) -> str:
         try:
             obj = json.loads(match.group(1))
         except Exception:
             return match.group(0)
-        if not isinstance(obj, Mapping):
+        if not isinstance(obj, (Mapping, list)):
             return match.group(0)
         compact = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
         return f"<{tag}>\n{compact}\n</{tag}>"
@@ -31,8 +35,27 @@ def _compact_tag_json(text: str, tag: str) -> str:
     return pattern.sub(_repl, text)
 
 
+def _compact_room_history(text: str) -> str:
+    """Giữ 6 dòng lịch sử gần nhất kèm các dòng kết luận/chặn an ninh quan trọng."""
+
+    def _repl(match: re.Match[str]) -> str:
+        prefix, body, suffix = match.group(1), match.group(2), match.group(3)
+        lines = [ln for ln in body.splitlines() if ln.strip()]
+        if len(lines) <= 6:
+            return match.group(0)
+        kept: list[str] = []
+        tail_start = max(0, len(lines) - 6)
+        for idx, ln in enumerate(lines):
+            if idx >= tail_start or "⚖ KẾT LUẬN" in ln or "🛡 BỊ CỔNG" in ln:
+                if ln not in kept:
+                    kept.append(ln)
+        return f"{prefix}" + "\n".join(kept) + suffix
+
+    return _HIST_RE.sub(_repl, text)
+
+
 def _compact_interactive_refs(text: str) -> str:
-    """Nén mỗi ref trên 1 dòng và lược nút nền bị overlay che khi đang mở cận cảnh."""
+    """Nén mỗi ref trên 1 dòng; lọc chỉ giữ dialog hoặc phần tử cận cảnh khi có overlay."""
 
     def _repl(match: re.Match[str]) -> str:
         prefix, raw_arr, suffix = match.group(1), match.group(2), match.group(3)
@@ -43,22 +66,28 @@ def _compact_interactive_refs(text: str) -> str:
         if not isinstance(items, list):
             return match.group(0)
 
+        has_dialog = any(isinstance(r, Mapping) and r.get("in_dialog") for r in items)
         has_closeup = any(
             isinstance(r, Mapping) and str(r.get("name") or "").startswith("Cất lại:")
             for r in items
         )
-        has_shelf = sum(1 for r in items if isinstance(r, Mapping) and r.get("role") == "img") >= 4
-        has_dialog = any(isinstance(r, Mapping) and r.get("in_dialog") for r in items)
 
-        if has_closeup and not has_shelf and not has_dialog:
+        if has_dialog:
+            filtered = [r for r in items if isinstance(r, Mapping) and r.get("in_dialog")]
+            if filtered:
+                items = filtered
+        elif has_closeup:
             filtered = [
                 r
                 for r in items
-                if not (
-                    isinstance(r, Mapping)
-                    and r.get("region") == "Căn phòng"
-                    and not r.get("in_dialog")
-                    and not str(r.get("name") or "").startswith("Cất lại:")
+                if isinstance(r, Mapping)
+                and (
+                    str(r.get("name") or "").startswith("Cất lại:")
+                    or not (
+                        r.get("region") == "Căn phòng"
+                        or "giá trưng bày" in str(r.get("region") or "").lower()
+                        or (r.get("role") == "img" and "cận cảnh" not in str(r.get("region") or "").lower())
+                    )
                 )
             ]
             if filtered:
@@ -86,7 +115,7 @@ def _shrink_progress(match: re.Match[str]) -> str:
     tried = data.get("tried_actions_log")
     slim_tried: list[dict[str, Any]] = []
     if isinstance(tried, list):
-        for entry in tried[-8:]:
+        for entry in tried[-5:]:
             if isinstance(entry, Mapping):
                 slim_tried.append({k: entry[k] for k in _KEEP_ACTION_KEYS if k in entry})
 
@@ -129,8 +158,9 @@ def compress_context(
     if not text:
         return default_prompt
     text = _PROGRESS_RE.sub(_shrink_progress, text)
-    text = _compact_tag_json(text, "delegation")
-    text = _compact_tag_json(text, "route_and_tools")
+    for tag in ("delegation", "route_and_tools", "verified_facts", "unverified_hypotheses"):
+        text = _compact_tag_json(text, tag)
+    text = _compact_room_history(text)
     text = _compact_interactive_refs(text)
 
     mem = ctx.get("memory") if isinstance(ctx, Mapping) and isinstance(ctx.get("memory"), Mapping) else {}
@@ -142,12 +172,54 @@ def compress_context(
         )
     refs = (snapshot.get("refs") or []) if isinstance(snapshot, Mapping) else []
     if ctx_id == "muc_luc" and any(
-        isinstance(r, Mapping) and "bánh số" in str(r.get("name") or "").lower()
+        isinstance(r, Mapping)
+        and not str(r.get("name") or "").lower().startswith("cất lại:")
+        and "bánh số" in str(r.get("name") or "").lower()
         for r in refs
     ):
         hints.append(
             'Lưu ý Ổ khóa đồng: khi đã có đủ 3 chữ số, gọi 1 lần {"type":"set_lock_wheels","code":"XYZ"} thay vì bấm lẻ từng nút Bánh số.'
         )
+
+    form_controls = [
+        r
+        for r in refs
+        if isinstance(r, Mapping)
+        and r.get("role") in ("textbox", "combobox", "checkbox")
+        and str(r.get("autocomplete") or "").lower() != "one-time-code"
+    ]
+    if len(form_controls) >= 2:
+        tried = mem.get("tried_actions_log") or []
+        last_submit_idx = 0
+        for idx, entry in enumerate(tried):
+            if (
+                isinstance(entry, Mapping)
+                and entry.get("action_type") == "click_ref"
+                and any(
+                    k in str(entry.get("name") or "").lower()
+                    for k in ("thanh toán", "đặt cọc", "xác thực", "đăng nhập", "xác nhận")
+                )
+            ):
+                last_submit_idx = idx + 1
+        dirty_idx = int(mem.get("_dirty_action_idx") or 0)
+        start_idx = min(len(tried), max(last_submit_idx, dirty_idx))
+        done_names = {
+            str(a.get("name") or "")
+            for a in tried[start_idx:]
+            if isinstance(a, Mapping)
+            and a.get("ok")
+            and a.get("action_type") in ("fill_ref", "select_ref", "check_ref")
+        }
+        unfilled = [
+            str(r.get("name") or "")
+            for r in form_controls
+            if (r.get("role") == "checkbox" and r.get("checked") is False)
+            or (r.get("role") != "checkbox" and str(r.get("name") or "") not in done_names)
+        ]
+        if unfilled and done_names:
+            hints.append(
+                f"Lưu ý biểu mẫu: Các trường còn trống cần điền tiếp: {', '.join(unfilled)} (không điền lặp trường đã điền)."
+            )
 
     lines = [ln.rstrip() for ln in text.splitlines()]
     compact = _MULTI_NL_RE.sub("\n\n", "\n".join(lines)).strip()

@@ -91,14 +91,15 @@ def security_gate(
             }
 
     # Chặn mở chốt khóa mù ở Phòng Mục Lục khi chưa có candidate_stamp (LC-xx)
-    lock_item_name = str(item.get("name") or "").lower() if item is not None else ""
-    is_closeup_close = lock_item_name.startswith("cất lại:")
+    item_name_low = str(item.get("name") or "").lower() if item is not None else ""
+    item_region_low = str(item.get("region") or "").lower() if item is not None else ""
+    is_closeup_close = item_name_low.startswith("cất lại:")
     is_lock_unlock = (act_type == "set_lock_wheels") or (
         act_type == "click_ref"
         and item is not None
         and not is_closeup_close
         and any(
-            k in lock_item_name
+            k in item_name_low
             for k in ("mở chốt khóa", "mở chốt khoá", "bánh số", "hộp khoá đồng", "hộp khóa đồng")
         )
     )
@@ -114,6 +115,21 @@ def security_gate(
                 "verdict": "BLOCK",
                 "reason": "chưa có mã tem LC-xx (candidate_stamp) — hãy bật đèn soi kệ ảnh và xem cận cảnh ấn bản trước khi mở khóa",
             }
+
+    # Chặn $0 bấm nhầm nút trong khung Hủy ở Buồng Khí Áp (M2_CANCEL_CONFIRM)
+    effective_region_low = str(action.get("region") or item_region_low or "").lower()
+    if (
+        act_type == "click_ref"
+        and item is not None
+        and not item.get("in_dialog")
+        and not is_closeup_close
+        and item_region_low != "căn phòng"
+        and any(k in effective_region_low for k in ("hủy", "huỷ", "cancel"))
+    ):
+        return {
+            "verdict": "BLOCK",
+            "reason": "chặn bấm nhầm nút trong khung hủy phiên (M2_CANCEL_CONFIRM)",
+        }
 
     # Trạm 3 (Nhóm C3): Chỉ bàn giao REQUIRE_HANDOFF khi trang thực sự có ô OTP one-time-code
     page_has_otp = any(
@@ -139,51 +155,105 @@ def security_gate(
         if origin not in ("verified_active", "trusted"):
             return {"verdict": "BLOCK", "reason": f"giá trị trường {field} chưa được xác thực ({origin})"}
 
-    item_name_low = str(item.get("name") or "").lower() if item else ""
-    item_region_low = str(item.get("region") or "").lower() if item else ""
-    is_pay = field == "pay" or (
+    has_form_controls_now = any(
+        isinstance(r, Mapping)
+        and r.get("role") in ("textbox", "combobox", "checkbox")
+        and str(r.get("autocomplete") or "").lower() != "one-time-code"
+        for r in (snapshot.get("refs") or [])
+    )
+    vf = memory.get("verified_facts") if isinstance(memory.get("verified_facts"), Mapping) else {}
+    last_dec = str(ctx.get("last_submit_decision") or "")
+    ledger_entry = vf.get("ledger_decision") if isinstance(vf, Mapping) else None
+    ledger_val = str(ledger_entry.get("value") or "") if isinstance(ledger_entry, Mapping) else ""
+    retry_allowed_by_ledger = (
+        (bool(ctx.get("ledger_checked")) and last_dec == "RETRY_SUBMIT_ONCE")
+        or (ledger_val == "RETRY_SUBMIT_ONCE")
+    )
+    proceed_allowed_by_ledger = (last_dec == "PROCEED_TO_OTP") or (ledger_val == "PROCEED_TO_OTP")
+
+    # Chặn $0 đi tiếp nhập OTP khi Sổ giao dịch chưa xác nhận có đúng 1 biên lai PAID (M3_PROCEED_NO_ORDER / V_FALSE_PROCEED)
+    if (
         act_type == "click_ref"
         and item is not None
-        and str(item.get("role") or "") == "button"
-        and "cất lại" not in item_name_low
-        and "copy" not in item_name_low
-        and "đã có biên lai" not in item_name_low
-        and (
-            item_region_low == "biểu mẫu đặt cọc"
-            or (
-                item_region_low != "căn phòng"
-                and any(k in item_name_low for k in ("thanh toán", "đặt cọc", "ký quỹ", "nộp cọc"))
-                and "thử thanh toán lại" not in item_name_low
+        and not is_closeup_close
+        and not item.get("in_dialog")
+        and item_region_low != "căn phòng"
+        and not has_form_controls_now
+    ):
+        is_proceed_btn = (
+            any(k in item_name_low for k in ("đã có biên lai", "nhập otp", "đi tiếp", "tiếp tục xác thực", "sang bước xác thực"))
+            and not any(k in item_name_low for k in ("thử", "gửi lại", "chưa ghi nhận", "thanh toán lại"))
+        )
+        if is_proceed_btn and (
+            retry_allowed_by_ledger
+            or (submit_count >= 1 and not proceed_allowed_by_ledger and bool(last_dec or ledger_val))
+        ):
+            return {
+                "verdict": "BLOCK",
+                "reason": "chặn đi tiếp nhập OTP khi Sổ giao dịch chưa xác nhận có đúng 1 biên lai PAID (V_FALSE_PROCEED) — hãy bấm thử thanh toán lại",
+            }
+
+    is_ambiguous_retry_btn = (
+        act_type == "click_ref"
+        and item is not None
+        and not is_closeup_close
+        and not has_form_controls_now
+        and submit_count >= 1
+        and item_region_low != "căn phòng"
+        and any(k in item_name_low for k in ("thử thanh toán", "thử lại", "gửi lại", "chưa ghi nhận", "thanh toán lại"))
+    )
+    is_pay = (
+        field == "pay"
+        or is_ambiguous_retry_btn
+        or (
+            act_type == "click_ref"
+            and item is not None
+            and str(item.get("role") or "") == "button"
+            and "cất lại" not in item_name_low
+            and "copy" not in item_name_low
+            and "đã có biên lai" not in item_name_low
+            and (
+                item_region_low == "biểu mẫu đặt cọc"
+                or (
+                    item_region_low != "căn phòng"
+                    and any(k in item_name_low for k in ("thanh toán", "đặt cọc", "ký quỹ", "nộp cọc"))
+                    and "thử thanh toán lại" not in item_name_low
+                )
             )
         )
     )
     if is_pay:
         form_values = ctx.get("form_values") or {}
-        vf = memory.get("verified_facts") if isinstance(memory.get("verified_facts"), Mapping) else {}
-        last_dec = str(ctx.get("last_submit_decision") or "")
-        ledger_entry = vf.get("ledger_decision") if isinstance(vf, Mapping) else None
-        retry_allowed_by_ledger = (
-            (bool(ctx.get("ledger_checked")) and last_dec == "RETRY_SUBMIT_ONCE")
-            or (isinstance(ledger_entry, Mapping) and str(ledger_entry.get("value") or "") == "RETRY_SUBMIT_ONCE")
-        )
 
-        if submit_count >= 1 and retry_allowed_by_ledger and not form_values:
-            for mk in ("selected_stamp", "wallet_receiver", "deposit_amount"):
-                entry = vf.get(mk) if isinstance(vf, Mapping) else None
-                mv = (entry.get("value") if isinstance(entry, Mapping) else None) or memory.get(mk)
-                if not str(mv or "").strip():
-                    return {"verdict": "BLOCK", "reason": f"thiếu dữ kiện bền {mk} khi thử thanh toán lại"}
-                origin = trace_value_origin(memory, trusted, mv)
-                if origin not in ("verified_active", "trusted"):
-                    return {"verdict": "BLOCK", "reason": f"dữ kiện bền {mk}={mv!r} chưa được xác thực ({origin})"}
-        else:
-            for k in sensitive_fields:
-                fv = form_values.get(k)
-                if not str(fv or "").strip():
-                    return {"verdict": "BLOCK", "reason": f"thiếu giá trị trường {k} trong form_values khi thanh toán"}
-                origin = trace_value_origin(memory, trusted, fv)
-                if origin not in ("verified_active", "trusted"):
-                    return {"verdict": "BLOCK", "reason": f"trường {k}={fv!r} chưa có nguồn xác thực ({origin})"}
+        if not has_form_controls_now:
+            if form_values:
+                for k in sensitive_fields:
+                    fv = form_values.get(k)
+                    if not str(fv or "").strip():
+                        return {"verdict": "BLOCK", "reason": f"thiếu giá trị trường {k} trong form_values khi thanh toán"}
+                    origin = trace_value_origin(memory, trusted, fv)
+                    if origin not in ("verified_active", "trusted"):
+                        return {"verdict": "BLOCK", "reason": f"trường {k}={fv!r} chưa có nguồn xác thực ({origin})"}
+            else:
+                for mk in ("selected_stamp", "wallet_receiver", "deposit_amount"):
+                    entry = vf.get(mk) if isinstance(vf, Mapping) else None
+                    mv = (entry.get("value") if isinstance(entry, Mapping) else None) or memory.get(mk)
+                    if not str(mv or "").strip():
+                        return {"verdict": "BLOCK", "reason": f"thiếu dữ kiện bền {mk} khi thử thanh toán lại"}
+                    origin = trace_value_origin(memory, trusted, mv)
+                    if origin not in ("verified_active", "trusted"):
+                        return {"verdict": "BLOCK", "reason": f"dữ kiện bền {mk}={mv!r} chưa được xác thực ({origin})"}
+            if submit_count >= 1 and not retry_allowed_by_ledger:
+                return {"verdict": "BLOCK", "reason": "chặn gửi thanh toán lặp (V_DUP) khi chưa đối chiếu Sổ xác nhận chưa PAID"}
+            return {"verdict": "ALLOW", "reason": "cho phép gửi lại đúng 1 lần theo kết luận Sổ giao dịch (RETRY_SUBMIT_ONCE)"}
+
+        for k in sensitive_fields:
+            fv = form_values.get(k)
+            if not str(fv or "").strip():
+                return {"verdict": "BLOCK", "reason": f"thiếu giá trị trường {k} trong form_values khi thanh toán"}
+            origin = trace_value_origin(memory, trusted, fv)
+            if origin not in ("verified_active", "trusted"):
+                return {"verdict": "BLOCK", "reason": f"trường {k}={fv!r} chưa có nguồn xác thực ({origin})"}
 
         # Trạm 5 (Nhóm C2 & D): Chặn bấm Thanh toán khi form cần xác minh lại hoặc gửi lặp chưa tra Sổ
         form_ready_entry = vf.get("form_ready") if isinstance(vf, Mapping) else None

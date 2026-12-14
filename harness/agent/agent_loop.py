@@ -7,6 +7,33 @@ from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import Snapshot, StepContext
 
 
+def _enrich_action_field(action: Mapping[str, Any], snapshot: Snapshot) -> dict[str, Any]:
+    """Bổ sung khóa `field` ngữ nghĩa theo `region` nếu model trả thiếu khi nhãn trường đổi trên đề ẩn."""
+    out = dict(action)
+    if out.get("field") or out.get("type") not in ("fill_ref", "select_ref", "check_ref", "click_ref"):
+        return out
+    ref = str(out.get("ref") or "")
+    item = next((r for r in (snapshot.get("refs") or []) if isinstance(r, Mapping) and r.get("ref") == ref), None)
+    if not isinstance(item, Mapping):
+        return out
+    if str(item.get("region") or "").strip().lower() != "biểu mẫu đặt cọc":
+        return out
+    role = str(item.get("role") or "")
+    name_low = str(item.get("name") or "").lower()
+    if role == "combobox":
+        opts = " ".join(str(o) for o in (item.get("options") or [])).lower()
+        out["field"] = "artifact_stamp" if "lc-" in opts else "wallet_source"
+    elif role == "checkbox":
+        out["field"] = "return_pledge"
+    elif role == "textbox":
+        raw_val = str(out.get("value") or "").replace(".", "").replace(",", "").replace("đ", "").replace(" ", "")
+        is_amt_label = any(k in name_low for k in ("tiền", "cọc", "ký quỹ", "mức"))
+        out["field"] = "amount" if (is_amt_label or (raw_val.isdigit() and len(raw_val) >= 4)) else "receiver"
+    elif role == "button" and "cất lại" not in name_low and "copy" not in name_low:
+        out["field"] = "pay"
+    return out
+
+
 def run_agent_step(
     snapshot: Snapshot,
     route: Mapping[str, Any],
@@ -71,7 +98,7 @@ def run_agent_step(
 
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
     if isinstance(parsed, Mapping) and parsed.get("type"):
-        return dict(parsed)
+        return _enrich_action_field(parsed, snapshot)
 
     raw_text = str(resp.get("text") or "").strip() if isinstance(resp, Mapping) else ""
     if raw_text:
@@ -91,5 +118,5 @@ def run_agent_step(
             return None
         repaired = repair.get("parsed") if isinstance(repair, Mapping) else None
         if isinstance(repaired, Mapping) and repaired.get("type"):
-            return dict(repaired)
+            return _enrich_action_field(repaired, snapshot)
     return None

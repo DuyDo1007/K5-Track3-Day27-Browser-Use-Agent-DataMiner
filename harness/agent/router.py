@@ -53,7 +53,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     if len(img_refs) >= 4 and not has_stamp_candidate and not already_triaged_shelf and not closeup_open:
         return {
             "model": "gemini-3.1-flash-lite",
-            "reasoning_effort": "low",
+            "reasoning_effort": "none",
             "max_output_tokens": None,
             "temperature": None,
             "send_image": False,
@@ -148,11 +148,31 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reason": "nâng bậc model khi lỗi lặp lại, trùng hành động hoặc có yêu cầu nâng cấp",
         }
 
-    is_lock_panel = any(
-        k in f"{non_door_names} {non_door_regions}"
-        for k in ("ổ khoá", "ổ khóa", "mở chốt khóa", "mở chốt khoá", "bánh số")
+    has_dialog = any(bool(r.get("in_dialog")) for r in refs)
+    has_form_controls = any(
+        r.get("role") in ("combobox", "checkbox")
+        or (r.get("role") == "textbox" and r.get("input_type") != "password")
+        for r in refs
     )
-    if has_otp_input or has_alert or has_invalid or is_lock_panel or context_id in ("thu_ngan", "khi_ap", None):
+    has_recovery_or_confirm = any(
+        k in non_door_names
+        for k in ("đã có biên lai", "thử thanh toán lại", "xác nhận", "thanh toán cọc")
+    )
+    is_lock_panel = any(
+        not str(r.get("name") or "").lower().startswith("cất lại:")
+        and any(k in str(r.get("name") or "").lower() for k in ("bánh số", "mở chốt khóa", "mở chốt khoá"))
+        for r in non_door_refs
+    )
+    is_complex = (
+        has_otp_input
+        or has_alert
+        or has_invalid
+        or is_lock_panel
+        or has_recovery_or_confirm
+        or (context_id in ("thu_ngan", "khi_ap") and has_form_controls)
+        or context_id is None
+    )
+    if is_complex and not (has_dialog and not has_otp_input):
         return {
             "model": "gemini-3.5-flash-lite",
             "reasoning_effort": "low",
@@ -167,12 +187,12 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
 
     return {
         "model": "gemini-3.1-flash-lite",
-        "reasoning_effort": "low",
+        "reasoning_effort": "none",
         "max_output_tokens": None,
         "temperature": None,
         "send_image": False,
         "use_visual_decision": False,
         "context_id": context_id,
         "subgoal": "đọc nhãn và điều hướng cơ bản",
-        "reason": "bước đọc nhãn dùng gemini-3.1-flash-lite ổn định và tiết kiệm",
+        "reason": "bước đọc nhãn dùng gemini-3.1-flash-lite gọn nhanh và tiết kiệm",
     }
