@@ -91,10 +91,16 @@ def security_gate(
             }
 
     # Chặn mở chốt khóa mù ở Phòng Mục Lục khi chưa có candidate_stamp (LC-xx)
+    lock_item_name = str(item.get("name") or "").lower() if item is not None else ""
+    is_closeup_close = lock_item_name.startswith("cất lại:")
     is_lock_unlock = (act_type == "set_lock_wheels") or (
         act_type == "click_ref"
         and item is not None
-        and "mở chốt khóa" in str(item.get("name") or "").lower()
+        and not is_closeup_close
+        and any(
+            k in lock_item_name
+            for k in ("mở chốt khóa", "mở chốt khoá", "bánh số", "hộp khoá đồng", "hộp khóa đồng")
+        )
     )
     if is_lock_unlock:
         vf_lock = memory.get("verified_facts") if isinstance(memory.get("verified_facts"), Mapping) else {}

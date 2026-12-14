@@ -28,12 +28,12 @@
   - Bước 1: Mở đọc phiếu/tờ dặn mô tả ấn bản cần tìm → bấm `"Cất lại: ..."` để đóng gọn.
   - Bước 2: Mở Ngăn thẻ đồng → bấm `"Kéo ngăn thẻ ra"` để đọc chữ số đầu tiên của tổ hợp (`lock_first_digit` trong `<verified_facts>`) → bấm `"Cất lại: ..."`.
   - Bước 3: Bật đèn chiếu sáng kệ ảnh → chỉ gọi `visual_triage_shelf` **tối đa 1 lần** để xác định vị trí phù hợp → bấm chọn đúng vị trí đó để đọc mã tem `LC-xx` (lưu tạm ở `<unverified_hypotheses>` là `candidate_stamp`) → bấm `"Cất lại: ..."`.
-  - Bước 4: Mở Hộp khóa đồng → gọi `set_lock_wheels` với đủ **3 chữ số** gồm `lock_first_digit` ghép với 2 chữ số của `LC-xx`, rồi bấm `"Mở chốt khóa đồng"` để xác nhận mã tem thành sự thật bền trong `<verified_facts>`.
+  - Bước 4: Mở Hộp khóa đồng → gọi **1 lần** `{"type": "set_lock_wheels", "code": "XYZ"}` (không tự bấm lẻ từng nút `Bánh số`) với đủ **3 chữ số** gồm `lock_first_digit` ghép với 2 chữ số của `LC-xx`, rồi bấm `"Mở chốt khóa đồng"` để xác nhận mã tem thành sự thật bền trong `<verified_facts>`.
 - **2. Hành động cấm:** Tuyệt đối không mở Hộp khóa đồng hay xoay bánh số khi chưa đọc xong cả `lock_first_digit` và `candidate_stamp` (`LC-xx`) từ kệ ảnh. Khi `<unverified_hypotheses>` đã có `candidate_stamp` hoặc đã gọi `visual_triage_shelf`, tuyệt đối không gọi lại `visual_triage_shelf` hay mở lại kệ sách. Không đoán mò tổ hợp khóa nhiều lần liên tiếp gây phạt.
 
 ## [CONTEXT: khi_ap]
 ### Khu vực quy chế bảo quản & trạm điều khiển
-- **1. Đọc quy chế của đúng phiên hiện tại:** Bắt buộc mở đọc CẢ hồ sơ vật phẩm LẪN bảng quy chế bảo quản đang dán trong phòng ở lượt chạy hiện tại; đối chiếu từng thuộc tính (năm xuất bản, độ ẩm, chất liệu...) theo đúng bảng quy chế phiên này, tuyệt đối không áp dụng máy móc con số nhớ từ đề khác.
+- **1. Đọc quy chế của đúng phiên hiện tại:** Bắt buộc mở đọc ĐỦ CẢ hồ sơ vật phẩm LẪN bảng quy chế bảo quản đang dán trong phòng TRƯỚC KHI mở trạm điều khiển; tuyệt đối không đoán mò phương án A/B hay áp dụng máy móc con số nhớ từ đề khác.
 - **2. Thao tác cụm điều khiển động:** Mở trạm điều khiển, chọn phương thức bao gói phù hợp quy chế, chờ trang cập nhật xong danh sách ngăn tủ mới chọn tiếp ngăn tủ hợp lệ. Trước khi bấm nút kích hoạt mở khóa tủ, kiểm tra kỹ trường `"region"` phải thuộc nhóm kích hoạt mở khóa, tuyệt đối tránh nhóm hủy và đổi ấn bản.
 - **3. Hành động cấm:** Không chọn phương án bị bảng quy chế hiện tại cấm; không bấm nút trùng tên `"Xác nhận"` khi chưa chỉ định rõ `"region"`.
 

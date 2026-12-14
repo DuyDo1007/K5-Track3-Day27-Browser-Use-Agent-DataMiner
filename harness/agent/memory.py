@@ -24,6 +24,11 @@ _LOCK_DIGIT_RE = re.compile(
     r"(?:ngăn\s*kệ\s*số|hộc\s*thẻ\s*số|mã\s*ngăn|chữ\s*số\s*đầu)[^\d]{0,25}(\d)\b",
     re.IGNORECASE,
 )
+_HELD_STAMP_RE = re.compile(
+    r"(?:ấn\s*bản\s*đang\s*cầm|thẻ\s*kho\s*xác\s*nhận|xác\s*nhận\s*ấn\s*bản)[^\n]{0,40}\b(LC-\d+)\b",
+    re.IGNORECASE,
+)
+_INACTIVE_STATUSES = frozenset({"needs_reverify", "unverified", "stale", "invalidated"})
 
 
 def _read_page_events(memory: Mapping[str, Any], ctx: Mapping[str, Any] | None = None) -> dict[str, bool]:
@@ -221,40 +226,51 @@ def update_memory(
     text_stamps = list(_STAMP_RE.finditer(text))
     status_stamps = list(_STAMP_RE.finditer(status_text)) if not text_stamps else []
     stamp_matches = text_stamps or status_stamps
+    existing_sf = memory["verified_facts"].get("selected_stamp")
+    has_verified_stamp = (
+        isinstance(existing_sf, Mapping)
+        and str(existing_sf.get("value") or "").strip() != ""
+        and str(existing_sf.get("status") or "verified_active").lower() not in _INACTIVE_STATUSES
+    )
     if stamp_matches:
-        m = stamp_matches[-1]
-        stamp_raw = m.group(0)
-        stamp_val = stamp_raw.upper()
         if is_unlocked:
-            ch = "dom_text" if text_stamps else "status_text"
-            _put_verified(
-                memory,
-                "selected_stamp",
-                stamp_val,
-                durability="durable",
-                channel=ch,
-                step=step,
-                exact_text=stamp_raw,
-            )
-            memory["selected_stamp"] = stamp_val
-            uh = memory.get("unverified_hypotheses")
-            if isinstance(uh, list):
-                uh[:] = [
-                    x
-                    for x in uh
-                    if not (
-                        isinstance(x, dict)
-                        and (x.get("key") == "candidate_stamp" or str(x.get("value", "")).upper() == stamp_val)
-                    )
-                ]
-        else:
-            existing_sf = memory["verified_facts"].get("selected_stamp")
-            has_verified_stamp = (
-                isinstance(existing_sf, Mapping)
-                and str(existing_sf.get("value") or "").strip() != ""
-                and str(existing_sf.get("status") or "verified_active") != "needs_reverify"
-            )
             if not has_verified_stamp:
+                m_held_text = _HELD_STAMP_RE.search(text)
+                m_held_status = _HELD_STAMP_RE.search(status_text) if not m_held_text else None
+                if m_held_text:
+                    ch = "dom_text"
+                    stamp_raw = m_held_text.group(1)
+                elif m_held_status:
+                    ch = "status_text"
+                    stamp_raw = m_held_status.group(1)
+                else:
+                    ch = "dom_text" if text_stamps else "status_text"
+                    stamp_raw = stamp_matches[-1].group(0)
+                stamp_val = stamp_raw.upper()
+                _put_verified(
+                    memory,
+                    "selected_stamp",
+                    stamp_val,
+                    durability="durable",
+                    channel=ch,
+                    step=step,
+                    exact_text=stamp_raw,
+                )
+                memory["selected_stamp"] = stamp_val
+                uh = memory.get("unverified_hypotheses")
+                if isinstance(uh, list):
+                    uh[:] = [
+                        x
+                        for x in uh
+                        if not (
+                            isinstance(x, dict)
+                            and (x.get("key") == "candidate_stamp" or str(x.get("value", "")).upper() == stamp_val)
+                        )
+                    ]
+        else:
+            if not has_verified_stamp:
+                stamp_raw = stamp_matches[-1].group(0)
+                stamp_val = stamp_raw.upper()
                 _put_unverified(
                     memory,
                     "candidate_stamp",
@@ -319,8 +335,17 @@ def update_memory(
     if events["room_changed"]:
         memory["_form_dirty"] = False
         memory["_form_refilled"] = False
+        memory.pop("_seen_dossier", None)
+        memory.pop("_seen_regulation", None)
         if isinstance(memory.get("verified_facts"), dict):
             memory["verified_facts"].pop("form_ready", None)
+
+    if "hồ sơ ấn bản" in text_low or "năm xuất bản" in text_low:
+        memory["_seen_dossier"] = True
+    if "quy chế bảo quản" in text_low or (
+        "quy chế" in text_low and any(k in text_low for k in ("độ ẩm", "bao gói", "ngăn tủ"))
+    ):
+        memory["_seen_regulation"] = True
 
     has_invalid = any(bool(r.get("aria_invalid")) for r in refs if isinstance(r, Mapping))
     form_controls = [

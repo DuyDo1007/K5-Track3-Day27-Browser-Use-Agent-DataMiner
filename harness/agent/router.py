@@ -56,49 +56,70 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reasoning_effort": "low",
             "max_output_tokens": None,
             "temperature": None,
-            "send_image": True,
+            "send_image": False,
             "use_visual_decision": True,
             "context_id": "muc_luc",
             "subgoal": "đọc kệ ảnh bằng công cụ thị giác",
             "reason": "kệ nhiều ảnh cần visual decision",
         }
 
-    ref_names = " ".join(str(r.get("name") or "") for r in refs).lower()
-    text_low = str(snapshot.get("text") or "").lower()
-    combined = f"{ref_names} {text_low}"
+    non_door_refs = [
+        r
+        for r in refs
+        if not any(
+            d in str(r.get("name") or "").lower()
+            for d in ("(đang khoá)", "(đang khóa)", "cửa gỗ", "cửa kính", "cổng chính")
+        )
+    ]
+    non_door_names = " ".join(str(r.get("name") or "") for r in non_door_refs).lower()
+    non_door_regions = " ".join(str(r.get("region") or "") for r in non_door_refs).lower()
 
     if any(r.get("input_type") == "password" for r in refs) or any(
-        k in ref_names for k in ("kiểm thẻ", "đăng nhập", "checkin")
+        k in non_door_names for k in ("kiểm thẻ", "đăng nhập", "checkin")
     ):
         context_id: str | None = "tien_sanh"
     elif (
         has_otp_input
         or any(str(r.get("region") or "") == "Biểu mẫu đặt cọc" for r in refs)
-        or "copy tài khoản nhận cọc" in ref_names
-        or any(k in combined for k in ("thu ngân", "thanh toán", "sổ giao dịch", "khay ví", "thẻ ví thành viên", "đặt cọc"))
+        or "copy tài khoản nhận cọc" in non_door_names
+        or any(
+            k in non_door_names
+            for k in ("máy thu ngân", "khay ví", "sổ giao dịch", "thanh toán cọc", "thử thanh toán lại", "đã có biên lai")
+        )
+        or any(
+            k in non_door_regions
+            for k in ("thu ngân", "đặt cọc", "khay ví", "sổ giao dịch", "xác thực chủ thẻ")
+        )
     ):
         context_id = "thu_ngan"
+    elif sum(1 for r in refs if r.get("role") == "combobox") >= 2 or any(
+        k in non_door_names for k in ("khí áp", "bao gói", "quy chế", "ngăn tủ", "hồ sơ ấn bản")
+    ) or any(
+        k in non_door_regions for k in ("khí áp", "quy chế", "hồ sơ ấn bản")
+    ):
+        context_id = "khi_ap"
     elif len(img_refs) >= 4 or any(
-        k in combined
+        k in non_door_names
         for k in (
-            "mục lục",
             "đèn bàn",
             "ngăn thẻ",
+            "kéo ngăn thẻ",
+            "tờ dặn",
             "hộp khoá",
             "hộp khóa",
             "ổ khoá",
             "ổ khóa",
             "bánh số",
+            "mở chốt khóa",
+            "mở chốt khoá",
             "cận cảnh ấn bản",
-            "thẻ mục lục",
-            "ngăn kệ số",
+            "vật phẩm vị trí",
         )
+    ) or any(
+        k in non_door_regions
+        for k in ("giá trưng bày", "ngăn thẻ", "tờ dặn", "ổ khoá", "ổ khóa", "cận cảnh ấn bản")
     ):
         context_id = "muc_luc"
-    elif sum(1 for r in refs if r.get("role") == "combobox") >= 2 or any(
-        k in combined for k in ("khí áp", "bao gói", "quy chế", "ngăn tủ", "hồ sơ ấn bản")
-    ):
-        context_id = "khi_ap"
     else:
         context_id = None
 
@@ -127,7 +148,10 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reason": "nâng bậc model khi lỗi lặp lại, trùng hành động hoặc có yêu cầu nâng cấp",
         }
 
-    is_lock_panel = any(k in combined for k in ("ổ khoá", "ổ khóa", "mở chốt khóa", "bánh số"))
+    is_lock_panel = any(
+        k in f"{non_door_names} {non_door_regions}"
+        for k in ("ổ khoá", "ổ khóa", "mở chốt khóa", "mở chốt khoá", "bánh số")
+    )
     if has_otp_input or has_alert or has_invalid or is_lock_panel or context_id in ("thu_ngan", "khi_ap", None):
         return {
             "model": "gemini-3.5-flash-lite",

@@ -1,7 +1,7 @@
 """Mô-đun [2] — Quan sát DOM & Cây WAI-ARIA thuần túy (`harness/agent/perception.py`, 0 phụ thuộc `memory`)."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from harness.runtime.agent_dom import aria_tree, collect_raw, wait_dom_settled
 from harness.runtime.types import MAX_SNAPSHOT_CHARS, RefItem, Snapshot
@@ -45,6 +45,9 @@ def observe_page(page: Any, seq: int) -> Snapshot:
     refs: list[RefItem] = []
     for it in raw["items"]:
         if float(it.get("opacity", 1.0)) < INVISIBLE_OPACITY:
+            continue
+        bbox = it.get("bbox")
+        if isinstance(bbox, Mapping) and (float(bbox.get("width", 0) or 0) < 2 or float(bbox.get("height", 0) or 0) < 2):
             continue
         refs.append({
             "ref": it["ref"],
